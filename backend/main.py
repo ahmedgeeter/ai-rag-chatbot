@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import json
 import logging
 import os
@@ -5,11 +6,12 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import threading
 import time
 from typing import Literal, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 try:
@@ -36,8 +38,8 @@ from langchain_groq import ChatGroq
 from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent
-DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 DEFAULT_ALLOWED_ORIGINS = (
     "http://localhost:3000",
     "http://127.0.0.1:3000",
@@ -80,8 +82,30 @@ app.add_middleware(
 # Globals – loaded once at startup to avoid re-initialising on every request
 # ---------------------------------------------------------------------------
 
-vector_store: Optional[FAISS] = None
 embeddings: Optional[HuggingFaceEmbeddings] = None
+
+# One index per browser session, so nobody can query another person's PDF.
+# The oldest session is dropped once the limit is reached.
+MAX_SESSIONS = int(os.getenv("MAX_SESSIONS", "20"))
+SESSION_ID_PATTERN = r"^[A-Za-z0-9-]{32,64}$"
+_stores: "OrderedDict[str, FAISS]" = OrderedDict()
+_stores_lock = threading.Lock()
+
+
+def save_store(session_id: str, store: FAISS) -> None:
+    with _stores_lock:
+        _stores[session_id] = store
+        _stores.move_to_end(session_id)
+        while len(_stores) > MAX_SESSIONS:
+            _stores.popitem(last=False)
+
+
+def get_store(session_id: str) -> Optional[FAISS]:
+    with _stores_lock:
+        store = _stores.get(session_id)
+        if store is not None:
+            _stores.move_to_end(session_id)
+        return store
 
 # ---------------------------------------------------------------------------
 # Schemas
@@ -90,6 +114,7 @@ embeddings: Optional[HuggingFaceEmbeddings] = None
 
 class ChatRequest(BaseModel):
     message: str
+    session_id: str = Field(pattern=SESSION_ID_PATTERN)
     history: list["ChatTurn"] = Field(default_factory=list)
 
 
@@ -439,6 +464,11 @@ def get_embeddings() -> HuggingFaceEmbeddings:
     return embeddings
 
 
+def add_embedding_prefix(kind: Literal["query", "passage"], text: str) -> str:
+    """E5 models are trained with a prefix that tells queries and passages apart."""
+    return f"{kind}: {text}" if "e5" in get_embedding_model_name().lower() else text
+
+
 def get_document_text(document) -> str:
     return document.metadata.get("original_content") or document.page_content
 
@@ -456,6 +486,7 @@ def build_sources(documents) -> list[dict[str, str | int]]:
 
 def build_inspector(
     *,
+    indexed_pdf: bool,
     history: list[ChatTurn],
     retrieval_query: str,
     candidate_documents,
@@ -479,7 +510,7 @@ def build_inspector(
     )
 
     return InspectorResponse(
-        indexed_pdf=vector_store is not None,
+        indexed_pdf=indexed_pdf,
         retrieval_query=retrieval_query,
         history_turns=len([turn for turn in history if turn.content.strip()]),
         candidate_chunks=len(candidate_documents),
@@ -492,9 +523,9 @@ def build_inspector(
 
 
 def route_question(
-    question: str, history: list[ChatTurn], candidate_documents
+    question: str, history: list[ChatTurn], candidate_documents, has_pdf: bool
 ) -> tuple[Literal["pdf", "general"], Optional[str], list[str]]:
-    if vector_store is None:
+    if not has_pdf:
         return "general", None, [
             "No indexed PDF was available, so the assistant answered from general knowledge."
         ]
@@ -530,18 +561,21 @@ def route_question(
     return route, decision, decision_basis
 
 
-def retrieve_documents(question: str):
-    if vector_store is None:
+def retrieve_documents(store: Optional[FAISS], question: str):
+    if store is None:
         return []
-    return vector_store.similarity_search(normalize_text(question), k=5)
+    return store.similarity_search(
+        add_embedding_prefix("query", normalize_text(question)), k=5
+    )
 
 
-def prepare_chat(question: str, history: list[ChatTurn]):
+def prepare_chat(question: str, history: list[ChatTurn], session_id: str):
+    store = get_store(session_id)
     history_text = format_history(history)
     retrieval_query = build_retrieval_query(question, history)
-    candidate_documents = retrieve_documents(retrieval_query)
+    candidate_documents = retrieve_documents(store, retrieval_query)
     route, router_decision, decision_basis = route_question(
-        question, history, candidate_documents
+        question, history, candidate_documents, has_pdf=store is not None
     )
     documents = candidate_documents if route == "pdf" else []
 
@@ -558,6 +592,7 @@ def prepare_chat(question: str, history: list[ChatTurn]):
         )
 
     inspector = build_inspector(
+        indexed_pdf=store is not None,
         history=history,
         retrieval_query=retrieval_query,
         candidate_documents=candidate_documents,
@@ -580,7 +615,7 @@ async def root():
         "status": "ok",
         "docs": "/docs",
         "health": "/health",
-        "indexed_pdf": vector_store is not None,
+        "indexed_documents": len(_stores),
         "groq_configured": is_groq_configured(),
         "embedding_model": get_embedding_model_name(),
         "groq_model": get_groq_model_name(),
@@ -591,7 +626,7 @@ async def root():
 async def health():
     return {
         "status": "ok",
-        "indexed_pdf": vector_store is not None,
+        "indexed_documents": len(_stores),
         "groq_configured": is_groq_configured(),
         "embedding_model": get_embedding_model_name(),
         "groq_model": get_groq_model_name(),
@@ -605,19 +640,21 @@ async def health_ready():
 
     return {
         "status": "ready",
-        "indexed_pdf": vector_store is not None,
+        "indexed_documents": len(_stores),
         "embedding_model": get_embedding_model_name(),
         "groq_model": get_groq_model_name(),
     }
 
 
 @app.post("/upload", response_model=UploadResponse)
-async def upload_pdf(file: UploadFile = File(...)):
+def upload_pdf(
+    file: UploadFile = File(...),
+    session_id: str = Form(pattern=SESSION_ID_PATTERN),
+):
     """
     Accept a PDF, split it into 800-character chunks with 100-character overlap,
-    embed each chunk with a multilingual MiniLM model, and store in a FAISS index.
+    embed each chunk, and store them in the FAISS index of this session.
     """
-    global vector_store
     started_at = time.perf_counter()
     filename = file.filename or "uploaded.pdf"
 
@@ -651,12 +688,14 @@ async def upload_pdf(file: UploadFile = File(...)):
 
         for chunk in chunks:
             original_content = chunk.page_content
-            chunk.page_content = normalize_text(original_content) or original_content
+            chunk.page_content = add_embedding_prefix(
+                "passage", normalize_text(original_content) or original_content
+            )
             chunk.metadata["original_content"] = original_content
             chunk.metadata["source"] = filename
 
         logger.info("Building FAISS index for %s", filename)
-        vector_store = FAISS.from_documents(chunks, get_embeddings())
+        save_store(session_id, FAISS.from_documents(chunks, get_embeddings()))
         logger.info(
             "Finished indexing %s in %.2fs",
             filename,
@@ -673,11 +712,11 @@ async def upload_pdf(file: UploadFile = File(...)):
 
 
 @app.post("/chat", response_model=ChatResponse)
-async def chat(request: ChatRequest):
+def chat(request: ChatRequest):
     started_at = time.perf_counter()
     try:
         route, documents, messages, inspector = prepare_chat(
-            request.message, request.history
+            request.message, request.history, request.session_id
         )
         response = build_llm().invoke(messages)
     except Exception as exc:
@@ -693,12 +732,12 @@ async def chat(request: ChatRequest):
 
 
 @app.post("/chat/stream")
-async def chat_stream(request: ChatRequest):
+def chat_stream(request: ChatRequest):
     started_at = time.perf_counter()
 
     try:
         route, documents, messages, inspector = prepare_chat(
-            request.message, request.history
+            request.message, request.history, request.session_id
         )
         sources = build_sources(documents)
         llm = build_llm(streaming=True)

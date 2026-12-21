@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, KeyboardEvent } from "react";
 import { ArrowUp, Bot, FileSearch, Github, Linkedin, Loader2 } from "lucide-react";
 import clsx from "clsx";
 import MessageBubble from "./MessageBubble";
+import { getSessionId } from "@/lib/session";
 import type { ChatHistoryTurn, Inspector, Message, Source } from "@/lib/types";
 
 interface Props {
@@ -124,7 +125,7 @@ export default function ChatWindow({ isIndexed }: Props) {
       const res = await fetch(`${API}/chat/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, history }),
+        body: JSON.stringify({ message: text, history, session_id: getSessionId() }),
       });
 
       if (!res.ok || !res.body) {

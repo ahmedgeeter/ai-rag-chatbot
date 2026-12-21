@@ -1,0 +1,14 @@
+# Everything the tests need; the embedding model is faked, so sentence-transformers is left out.
+fastapi
+uvicorn[standard]
+python-multipart
+python-dotenv
+langchain
+langchain-text-splitters
+langchain-groq
+langchain-community
+faiss-cpu
+pypdf
+pytest
+httpx
+fpdf2

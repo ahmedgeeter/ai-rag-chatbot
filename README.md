@@ -26,13 +26,14 @@ It combines:
 - **Next.js 15** for a polished chat UI
 - **RAG Inspector** for routing and retrieval transparency
 
-## What makes this project strong
+## What it does
 
 - **Document-grounded answers** with source snippets and page references
 - **Agentic routing** between PDF context and general knowledge
 - **Arabic-aware retrieval** and follow-up question support
 - **Streaming UX** with citations and response metadata
-- **Production-minded setup** with Docker, health checks, CORS, and split frontend/backend deployment
+- **Separate index per browser session**, so one visitor cannot query another's PDF
+- **Deployable setup** with Docker, health checks, CORS, and split frontend/backend deployment
 
 ## Use cases
 
@@ -92,13 +93,14 @@ flowchart LR
 
 | Challenge | What I changed | Outcome |
 |---|---|---|
-| Arabic retrieval quality | Added Arabic normalization before retrieval | Better Arabic matching |
+| Arabic retrieval quality | Added Arabic normalization before retrieval | Spelling variants match |
 | Weak follow-up handling | Sent history to backend and enriched retrieval queries | Better page/citation follow-ups |
 | Black-box answers | Added sources, page labels, and inspector metadata | More explainable answers |
 | Hardcoded model risk | Made LLM and embedding models configurable via env vars | Easier maintenance |
 | Deployment issues | Added CORS config, health checks, Docker, runtime port config | Cleaner production setup |
 | Vercel misconfiguration | Simplified root config and deployed frontend from `frontend` | Correct frontend deployment |
-| Cold start overhead | Kept embeddings lazy-loaded and used a lighter default model | Better free-tier deploy behavior |
+| Arabic questions about English text | Switched from an English-only embedding model to `multilingual-e5-small` | Both languages share one vector space |
+| Shared index | One FAISS index per session, with the oldest dropped at a limit | Visitors cannot read each other's PDFs |
 
 ## Tech stack
 
@@ -150,8 +152,8 @@ Create `backend/.env` from `backend/.env.example`:
 
 ```bash
 GROQ_API_KEY=your_groq_api_key_here
-GROQ_MODEL=llama-3.3-70b-versatile
-EMBEDDING_MODEL_NAME=sentence-transformers/all-MiniLM-L6-v2
+GROQ_MODEL=openai/gpt-oss-120b
+EMBEDDING_MODEL_NAME=intfloat/multilingual-e5-small
 ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
 ALLOWED_ORIGIN_REGEX=https://.*\.vercel\.app
 ```
@@ -180,6 +182,15 @@ npm run dev
 - **Frontend**: `http://localhost:3000`
 - **Backend**: `http://localhost:8000`
 
+## Tests
+
+```bash
+pip install -r backend/requirements-dev.txt
+cd backend && pytest
+```
+
+The tests replace the embedding model and Groq with small fakes, so they need no downloads or API keys.
+
 ## Docker
 
 ```bash
@@ -195,7 +206,7 @@ docker compose up --build
 ## Limitations
 
 - FAISS index is **in memory only**
-- Only **one active PDF** is supported at a time
+- Only **one active PDF** per session, and 20 sessions by default (`MAX_SESSIONS`)
 - No authentication yet
 - No persistent vector storage yet
 
@@ -206,15 +217,3 @@ docker compose up --build
 - Authentication and user workspaces
 - Evaluation dashboard
 - Analytics / observability
-
-## Why this stands out
-
-This is not just an LLM wrapper. It demonstrates:
-
-- retrieval engineering
-- routing and prompt orchestration
-- multilingual UX handling
-- explainability through inspector metadata
-- deployment/debugging across frontend and backend
-
-That combination makes it a strong **AI engineer portfolio project**.
