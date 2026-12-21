@@ -136,3 +136,48 @@ def test_non_pdf_is_rejected(client):
 
 def test_arabic_spelling_variants_are_unified():
     assert main.normalize_text("إِجازةٌ") == main.normalize_text("اجازه")
+
+
+@pytest.mark.parametrize(
+    "question", ["لخص الوثيقة", "في أي صفحة ذكر ذلك؟", "Summarise the file", "What is in this PDF?"]
+)
+def test_document_questions_are_recognised(question):
+    assert main.explicitly_mentions_document(question)
+
+
+@pytest.mark.parametrize("question", ["How do I improve my profile?", "What are natural resources?"])
+def test_hints_match_whole_words_only(question):
+    assert not main.explicitly_mentions_document(question)
+
+
+def test_damaged_pdf_is_reported(client):
+    response = client.post(
+        "/upload",
+        files={"file": ("a.pdf", b"not a pdf", "application/pdf")},
+        data={"session_id": str(uuid.uuid4())},
+    )
+    assert response.status_code == 422
+    assert "Could not read" in response.json()["detail"]
+
+
+def test_large_pdf_is_rejected(client, monkeypatch):
+    monkeypatch.setattr(main, "MAX_UPLOAD_MB", 0)
+    assert upload(client, str(uuid.uuid4()), "text").status_code == 413
+
+
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+def test_provider_errors_are_not_shown(client, monkeypatch, path):
+    def fail(**kwargs):
+        raise RuntimeError("org_secret_123 rate limited")
+
+    monkeypatch.setattr(main, "build_llm", fail)
+    response = client.post(path, json={"message": "hi", "session_id": str(uuid.uuid4())})
+    assert response.status_code == 502
+    assert "org_secret" not in response.text
+
+
+def test_missing_key_keeps_its_own_status(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    client = TestClient(main.app)
+    response = client.post("/chat", json={"message": "hi", "session_id": str(uuid.uuid4())})
+    assert response.status_code == 503

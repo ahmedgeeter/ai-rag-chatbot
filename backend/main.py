@@ -4,7 +4,6 @@ import logging
 import os
 from pathlib import Path
 import re
-import shutil
 import tempfile
 import threading
 import time
@@ -14,27 +13,16 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-try:
-    from langchain_core.prompts import (
-        ChatPromptTemplate,
-        HumanMessagePromptTemplate,
-        SystemMessagePromptTemplate,
-    )
-except ImportError:
-    from langchain.prompts import (
-        ChatPromptTemplate,
-        HumanMessagePromptTemplate,
-        SystemMessagePromptTemplate,
-    )
-
-try:
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
-except ImportError:
-    from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
+from langchain_core.prompts import (
+    ChatPromptTemplate,
+    HumanMessagePromptTemplate,
+    SystemMessagePromptTemplate,
+)
 from langchain_groq import ChatGroq
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -87,6 +75,8 @@ embeddings: Optional[HuggingFaceEmbeddings] = None
 # One index per browser session, so nobody can query another person's PDF.
 # The oldest session is dropped once the limit is reached.
 MAX_SESSIONS = int(os.getenv("MAX_SESSIONS", "20"))
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
+ANSWER_FAILED = "The language model could not answer. Please try again."
 SESSION_ID_PATTERN = r"^[A-Za-z0-9-]{32,64}$"
 _stores: "OrderedDict[str, FAISS]" = OrderedDict()
 _stores_lock = threading.Lock()
@@ -113,9 +103,9 @@ def get_store(session_id: str) -> Optional[FAISS]:
 
 
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=4000)
     session_id: str = Field(pattern=SESSION_ID_PATTERN)
-    history: list["ChatTurn"] = Field(default_factory=list)
+    history: list["ChatTurn"] = Field(default_factory=list, max_length=20)
 
 
 class ChatTurn(BaseModel):
@@ -222,96 +212,6 @@ ARABIC_DIACRITICS_PATTERN = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6
 WHITESPACE_PATTERN = re.compile(r"\s+")
 QUERY_TERM_PATTERN = re.compile(r"[A-Za-z0-9./_-]+|[\u0600-\u06FF]+")
 
-FOLLOW_UP_REFERENCE_HINTS = (
-    "في اي صفحه",
-    "في اي صفحة",
-    "في أي صفحه",
-    "في أي صفحة",
-    "اذكر الصفحة",
-    "اذكر الصفحه",
-    "ارقام الصفح",
-    "ارقام الصفحات",
-    "أرقام الصفحات",
-    "استشهد",
-    "اقتبس",
-    "هات من الكتاب",
-    "من الكتاب",
-    "من المستند",
-    "from the book",
-    "from the document",
-    "from the pdf",
-    "which page",
-    "what page",
-    "cite",
-    "citation",
-    "quote",
-)
-
-DOCUMENT_REFERENCE_HINTS = FOLLOW_UP_REFERENCE_HINTS + (
-    "pdf",
-    "document",
-    "book",
-    "file",
-    "section",
-    "source",
-    "sources",
-    "page",
-    "pages",
-    "rfc",
-    "http/1.1",
-    "المستند",
-    "الوثيقة",
-    "الملف",
-    "الكتاب",
-    "صفحه",
-    "صفحة",
-    "قسم",
-    "مصدر",
-    "مصادر",
-)
-
-QUERY_STOPWORDS = {
-    "a",
-    "an",
-    "and",
-    "are",
-    "from",
-    "for",
-    "how",
-    "in",
-    "is",
-    "it",
-    "of",
-    "on",
-    "or",
-    "the",
-    "this",
-    "to",
-    "what",
-    "which",
-    "ما",
-    "ماذا",
-    "هو",
-    "هي",
-    "في",
-    "من",
-    "عن",
-    "على",
-    "الى",
-    "إلى",
-    "هذا",
-    "هذه",
-    "هات",
-    "اذكر",
-    "استشهد",
-    "اقتبس",
-    "صفحه",
-    "صفحة",
-    "الصفحه",
-    "الصفحة",
-}
-
-
 def normalize_text(text: str) -> str:
     normalized = ARABIC_DIACRITICS_PATTERN.sub("", text or "")
     normalized = normalized.replace("ـ", "")
@@ -327,6 +227,67 @@ def normalize_text(text: str) -> str:
     )
     normalized = WHITESPACE_PATTERN.sub(" ", normalized)
     return normalized.strip()
+
+
+def normalize_terms(*terms: str) -> tuple[str, ...]:
+    """Spell the terms the way normalize_text spells questions, so they can match."""
+    return tuple(dict.fromkeys(normalize_text(term).lower() for term in terms))
+
+
+FOLLOW_UP_REFERENCE_HINTS = normalize_terms(
+    "في أي صفحة",
+    "اذكر الصفحة",
+    "أرقام الصفحات",
+    "استشهد",
+    "اقتبس",
+    "من الكتاب",
+    "من المستند",
+    "from the book",
+    "from the document",
+    "from the pdf",
+    "which page",
+    "what page",
+    "cite",
+    "citation",
+    "quote",
+)
+
+DOCUMENT_REFERENCE_HINTS = FOLLOW_UP_REFERENCE_HINTS + normalize_terms(
+    "pdf",
+    "document",
+    "book",
+    "file",
+    "section",
+    "source",
+    "sources",
+    "page",
+    "pages",
+    "rfc",
+    "المستند",
+    "الوثيقة",
+    "الملف",
+    "الكتاب",
+    "صفحة",
+    "الصفحة",
+    "القسم",
+    "المصدر",
+    "المصادر",
+)
+
+QUERY_STOPWORDS = set(
+    normalize_terms(
+        *"a an and are from for how in is it of on or the this to what which".split(),
+        *"ما ماذا هو هي في من عن على إلى هذا هذه هات اذكر استشهد اقتبس صفحة الصفحة".split(),
+    )
+)
+
+
+def mentions_any(text: str, hints: tuple[str, ...]) -> bool:
+    """Match whole words, so "file" is not found inside "profile"."""
+    normalized = normalize_text(text).lower()
+    return any(
+        re.search(rf"(?<!\w){re.escape(hint)}(?!\w)", normalized) for hint in hints
+    )
 
 
 def format_history(history: list[ChatTurn], limit: int = 6) -> str:
@@ -371,8 +332,7 @@ def last_pdf_assistant_turn(history: list[ChatTurn]) -> Optional[ChatTurn]:
 
 
 def is_follow_up_reference_question(question: str, history: list[ChatTurn]) -> bool:
-    normalized_question = normalize_text(question).lower()
-    if any(hint in normalized_question for hint in FOLLOW_UP_REFERENCE_HINTS):
+    if mentions_any(question, FOLLOW_UP_REFERENCE_HINTS):
         return True
 
     if not history:
@@ -382,7 +342,7 @@ def is_follow_up_reference_question(question: str, history: list[ChatTurn]) -> b
     if recent_pdf_answer is None:
         return False
 
-    return len(normalized_question.split()) <= 6
+    return len(question.split()) <= 6
 
 
 def build_retrieval_query(question: str, history: list[ChatTurn]) -> str:
@@ -419,15 +379,14 @@ def has_retrieval_overlap(question: str, documents) -> bool:
 
 
 def explicitly_mentions_document(question: str) -> bool:
-    normalized_question = normalize_text(question).lower()
-    return any(hint in normalized_question for hint in DOCUMENT_REFERENCE_HINTS)
+    return mentions_any(question, DOCUMENT_REFERENCE_HINTS)
 
 
 def require_groq_api_key() -> str:
     groq_api_key = os.getenv("GROQ_API_KEY")
     if not groq_api_key:
         raise HTTPException(
-            status_code=500,
+            status_code=503,
             detail="GROQ_API_KEY is not set. Add it to the environment or .env file.",
         )
     return groq_api_key
@@ -661,16 +620,28 @@ def upload_pdf(
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported.")
 
+    content = file.file.read(MAX_UPLOAD_MB * 1024 * 1024 + 1)
+    if len(content) > MAX_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(
+            status_code=413, detail=f"The PDF is larger than {MAX_UPLOAD_MB} MB."
+        )
+
     logger.info("Starting PDF upload processing for %s", filename)
 
     # Persist the upload to a temp file so PyPDFLoader can read it from disk
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
-        shutil.copyfileobj(file.file, tmp)
+        tmp.write(content)
         tmp_path = tmp.name
 
     try:
-        loader = PyPDFLoader(tmp_path)
-        documents = loader.load()
+        try:
+            documents = PyPDFLoader(tmp_path).load()
+        except Exception as exc:
+            logger.warning("Could not read %s: %s", filename, exc)
+            raise HTTPException(
+                status_code=422,
+                detail="Could not read this PDF. It may be damaged or password protected.",
+            ) from exc
         logger.info("Loaded %s pages from %s", len(documents), filename)
 
         splitter = RecursiveCharacterTextSplitter(
@@ -719,8 +690,11 @@ def chat(request: ChatRequest):
             request.message, request.history, request.session_id
         )
         response = build_llm().invoke(messages)
+    except HTTPException:
+        raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.exception("Could not answer the question")
+        raise HTTPException(status_code=502, detail=ANSWER_FAILED) from exc
 
     return ChatResponse(
         answer=response.content,
@@ -741,8 +715,11 @@ def chat_stream(request: ChatRequest):
         )
         sources = build_sources(documents)
         llm = build_llm(streaming=True)
+    except HTTPException:
+        raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.exception("Could not answer the question")
+        raise HTTPException(status_code=502, detail=ANSWER_FAILED) from exc
 
     async def event_generator():
         try:
@@ -752,8 +729,9 @@ def chat_stream(request: ChatRequest):
             yield f"data: {json.dumps({'type': 'sources', 'content': sources})}\n\n"
             yield f"data: {json.dumps({'type': 'metadata', 'content': {'response_time': round(time.perf_counter() - started_at, 2), 'route': route, 'inspector': inspector.model_dump()}})}\n\n"
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
-        except Exception as exc:
-            yield f"data: {json.dumps({'type': 'error', 'content': str(exc)})}\n\n"
+        except Exception:
+            logger.exception("The answer stream failed")
+            yield f"data: {json.dumps({'type': 'error', 'content': ANSWER_FAILED})}\n\n"
 
     return StreamingResponse(
         event_generator(),

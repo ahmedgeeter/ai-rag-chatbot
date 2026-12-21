@@ -115,6 +115,10 @@ export default function Sidebar({ onIndexed, onReset }: Props) {
     onDrop: (accepted) => {
       if (accepted.length > 0) uploadFile(accepted[0]);
     },
+    onDropRejected: () => {
+      setErrorMsg("Please choose one PDF file.");
+      setStatus("error");
+    },
   });
 
   return (

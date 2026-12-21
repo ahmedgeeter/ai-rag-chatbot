@@ -1,22 +1,16 @@
-![Screen Recording 2026-04-13 165925](https://github.com/user-attachments/assets/97498481-38ea-434a-b4af-96a32b5be2e7)
-
-
-<img width="493" height="765" alt="Screenshot 2026-04-13 171355" src="https://github.com/user-attachments/assets/37d3f1d1-ceeb-4a1e-8b1e-2c296b680f44" />
-
-<img width="486" height="755" alt="Screenshot 2026-04-13 171408" src="https://github.com/user-attachments/assets/105d560f-3abd-46b3-9af4-51ad75865bbf" />
-
-
-[![Live Demo](https://img.shields.io/badge/Live_Demo-00C853?style=for-the-badge)](https://ai-helpdesk-rag.vercel.app/)
-
-
 # Explainable Multilingual RAG Workspace
 
 An end-to-end **RAG application** for asking questions about PDFs in **Arabic or English**.
 
-**Links**
+[![Live demo](https://img.shields.io/badge/Live_demo-00C853)](https://ai-helpdesk-rag.vercel.app/)
+[![CI](https://github.com/ahmedgeeter/ai-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/ahmedgeeter/ai-rag-chatbot/actions/workflows/ci.yml)
 
-- **GitHub**: [ahmedgeeter](https://github.com/ahmedgeeter)
-- **LinkedIn**: [Ahmed AI Dev](https://www.linkedin.com/in/ahmed-ai-dev/)
+![Asking a question about an uploaded PDF](https://github.com/user-attachments/assets/97498481-38ea-434a-b4af-96a32b5be2e7)
+
+<p>
+  <img width="320" alt="RAG inspector: route and sources" src="https://github.com/user-attachments/assets/37d3f1d1-ceeb-4a1e-8b1e-2c296b680f44" />
+  <img width="320" alt="RAG inspector: retrieval details" src="https://github.com/user-attachments/assets/105d560f-3abd-46b3-9af4-51ad75865bbf" />
+</p>
 
 It combines:
 
@@ -115,9 +109,10 @@ flowchart LR
 ## Project structure
 
 ```text
-RAG/
+ai-rag-chatbot/
 ├── backend/
 │   ├── main.py
+│   ├── tests/
 │   ├── requirements.txt
 │   ├── Dockerfile
 │   └── .env.example
@@ -129,7 +124,6 @@ RAG/
 │   └── .env.example
 ├── Dockerfile
 ├── render.yaml
-├── vercel.json
 └── README.md
 ```
 
@@ -156,6 +150,7 @@ GROQ_MODEL=openai/gpt-oss-120b
 EMBEDDING_MODEL_NAME=intfloat/multilingual-e5-small
 ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
 ALLOWED_ORIGIN_REGEX=https://.*\.vercel\.app
+MAX_UPLOAD_MB=20
 ```
 
 ### Frontend env
