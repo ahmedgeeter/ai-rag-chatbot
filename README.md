@@ -172,7 +172,7 @@ docker compose up --build
 ## Deployment
 
 - **Frontend**: deploy `frontend/` to Vercel
-- **Backend**: deploy the root Docker setup to Hugging Face Spaces
+- **Backend**: `deploy-space.yml` publishes it to Hugging Face Spaces when backend code changes on `main`. It needs an `HF_TOKEN` repository secret with write access to the Space, and `GROQ_API_KEY` set as a secret in the Space.
 - **Alternative backend option**: `render.yaml` is included for Render
 
 ## Limitations
