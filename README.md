@@ -1,6 +1,6 @@
-# Explainable Multilingual RAG Workspace
+# PDF question answering in Arabic and English
 
-An end-to-end **RAG application** for asking questions about PDFs in **Arabic or English**.
+A RAG app for asking questions about a PDF in **Arabic or English**. Answers cite the page they came from, and an inspector shows which passages were retrieved. This is an independent project and a deployed demo.
 
 [![Live demo](https://img.shields.io/badge/Live_demo-00C853)](https://ai-helpdesk-rag.vercel.app/)
 [![CI](https://github.com/ahmedgeeter/ai-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/ahmedgeeter/ai-rag-chatbot/actions/workflows/ci.yml)
@@ -17,7 +17,7 @@ It combines:
 - **FastAPI** for backend orchestration
 - **FAISS** for local vector retrieval
 - **Groq** for fast LLM inference and streaming
-- **Next.js 15** for a polished chat UI
+- **Next.js 15** for the chat UI
 - **RAG Inspector** for routing and retrieval transparency
 
 ## What it does
@@ -27,18 +27,7 @@ It combines:
 - **Arabic-aware retrieval** and follow-up question support
 - **Streaming UX** with citations and response metadata
 - **Separate index per browser session**, so one visitor cannot query another's PDF
-- **Deployable setup** with Docker, health checks, CORS, and split frontend/backend deployment
-
-## Use cases
-
-- **Technical document assistant**
-  - RFCs, manuals, product docs, internal documentation
-- **Research assistant**
-  - summarize findings, extract evidence, compare sections
-- **Policy / compliance review**
-  - locate exact clauses, sections, and page references
-- **Bilingual document QA**
-  - ask in Arabic or English across the same conversation
+- **Setup** with Docker, health checks, CORS, and split frontend/backend deployment
 
 ## Architecture diagram
 
@@ -73,16 +62,6 @@ flowchart LR
 6. Stream the response back to the UI
 7. Show citations, latency, and inspector metadata
 
-## Key features
-
-- **PDF upload and indexing**
-- **Streaming chat**
-- **Conversation-aware follow-up handling**
-- **Arabic text normalization**
-- **Page-aware citations**
-- **Route + retrieval inspector**
-- **Direction-aware Arabic/English UI**
-
 ## Challenges solved
 
 | Challenge | What I changed | Outcome |
@@ -91,8 +70,6 @@ flowchart LR
 | Weak follow-up handling | Sent history to backend and enriched retrieval queries | Better page/citation follow-ups |
 | Black-box answers | Added sources, page labels, and inspector metadata | More explainable answers |
 | Hardcoded model risk | Made LLM and embedding models configurable via env vars | Easier maintenance |
-| Deployment issues | Added CORS config, health checks, Docker, runtime port config | Cleaner production setup |
-| Vercel misconfiguration | Simplified root config and deployed frontend from `frontend` | Correct frontend deployment |
 | Arabic questions about English text | Switched from an English-only embedding model to `multilingual-e5-small` | Both languages share one vector space |
 | Shared index | One FAISS index per session, with the oldest dropped at a limit | Visitors cannot read each other's PDFs |
 
@@ -212,3 +189,15 @@ docker compose up --build
 - Authentication and user workspaces
 - Evaluation dashboard
 - Analytics / observability
+
+## Limitations
+
+- Retrieval quality has not been measured on a labelled set of questions.
+- Scanned PDFs without a text layer cannot be read.
+- Indexes are kept in memory, so a restart removes the uploaded PDFs.
+
+## Next
+
+1. Build Arabic and English question sets with known pages, and measure Recall@k.
+2. Compare dense search with BM25 and a hybrid of the two.
+3. Add OCR for scanned pages.
