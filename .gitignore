@@ -25,3 +25,4 @@ build/
 *.pdf
 *.log
 .DS_Store
+*.tsbuildinfo

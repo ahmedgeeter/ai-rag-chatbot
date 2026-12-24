@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, KeyboardEvent } from "react";
 import { ArrowUp, Bot, FileSearch, Github, Linkedin, Loader2 } from "lucide-react";
 import clsx from "clsx";
 import MessageBubble from "./MessageBubble";
+import { getSessionId } from "@/lib/session";
 import type { ChatHistoryTurn, Inspector, Message, Source } from "@/lib/types";
 
 interface Props {
@@ -124,7 +125,7 @@ export default function ChatWindow({ isIndexed }: Props) {
       const res = await fetch(`${API}/chat/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, history }),
+        body: JSON.stringify({ message: text, history, session_id: getSessionId() }),
       });
 
       if (!res.ok || !res.body) {
@@ -202,6 +203,12 @@ export default function ChatWindow({ isIndexed }: Props) {
         isStreaming: false,
       }));
     } finally {
+      /* The connection can close before the "done" event arrives */
+      updateAssistantMessage(asstId, (message) => ({
+        ...message,
+        content: message.content || "**Error:** The answer was cut off. Please try again.",
+        isStreaming: false,
+      }));
       setIsStreaming(false);
     }
   };
@@ -234,7 +241,7 @@ export default function ChatWindow({ isIndexed }: Props) {
                 Ask in Arabic or English. The system routes each question, retrieves evidence when needed, and exposes the grounding details behind every answer.
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                <span className="text-[11px] text-slate-500">Built by Ahmed Geeter</span>
+                <span className="text-[11px] text-slate-500">Built by Ahmed Gaiter</span>
                 <a
                   href="https://github.com/ahmedgeeter"
                   target="_blank"
@@ -357,6 +364,7 @@ export default function ChatWindow({ isIndexed }: Props) {
             <textarea
               ref={textareaRef}
               value={input}
+              maxLength={4000}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
               disabled={isStreaming}
@@ -374,6 +382,7 @@ export default function ChatWindow({ isIndexed }: Props) {
               style={{ maxHeight: "160px" }}
             />
             <button
+              aria-label="Send message"
               onClick={sendMessage}
               disabled={!canSend}
               className={clsx(

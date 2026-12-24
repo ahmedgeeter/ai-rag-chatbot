@@ -1,22 +1,16 @@
-![Screen Recording 2026-04-13 165925](https://github.com/user-attachments/assets/97498481-38ea-434a-b4af-96a32b5be2e7)
-
-
-<img width="493" height="765" alt="Screenshot 2026-04-13 171355" src="https://github.com/user-attachments/assets/37d3f1d1-ceeb-4a1e-8b1e-2c296b680f44" />
-
-<img width="486" height="755" alt="Screenshot 2026-04-13 171408" src="https://github.com/user-attachments/assets/105d560f-3abd-46b3-9af4-51ad75865bbf" />
-
-
-[![Live Demo](https://img.shields.io/badge/Live_Demo-00C853?style=for-the-badge)](https://ai-helpdesk-rag.vercel.app/)
-
-
 # Explainable Multilingual RAG Workspace
 
 An end-to-end **RAG application** for asking questions about PDFs in **Arabic or English**.
 
-**Links**
+[![Live demo](https://img.shields.io/badge/Live_demo-00C853)](https://ai-helpdesk-rag.vercel.app/)
+[![CI](https://github.com/ahmedgeeter/ai-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/ahmedgeeter/ai-rag-chatbot/actions/workflows/ci.yml)
 
-- **GitHub**: [ahmedgeeter](https://github.com/ahmedgeeter)
-- **LinkedIn**: [Ahmed AI Dev](https://www.linkedin.com/in/ahmed-ai-dev/)
+![Asking a question about an uploaded PDF](https://github.com/user-attachments/assets/97498481-38ea-434a-b4af-96a32b5be2e7)
+
+<p>
+  <img width="320" alt="RAG inspector: route and sources" src="https://github.com/user-attachments/assets/37d3f1d1-ceeb-4a1e-8b1e-2c296b680f44" />
+  <img width="320" alt="RAG inspector: retrieval details" src="https://github.com/user-attachments/assets/105d560f-3abd-46b3-9af4-51ad75865bbf" />
+</p>
 
 It combines:
 
@@ -26,13 +20,14 @@ It combines:
 - **Next.js 15** for a polished chat UI
 - **RAG Inspector** for routing and retrieval transparency
 
-## What makes this project strong
+## What it does
 
 - **Document-grounded answers** with source snippets and page references
 - **Agentic routing** between PDF context and general knowledge
 - **Arabic-aware retrieval** and follow-up question support
 - **Streaming UX** with citations and response metadata
-- **Production-minded setup** with Docker, health checks, CORS, and split frontend/backend deployment
+- **Separate index per browser session**, so one visitor cannot query another's PDF
+- **Deployable setup** with Docker, health checks, CORS, and split frontend/backend deployment
 
 ## Use cases
 
@@ -92,13 +87,14 @@ flowchart LR
 
 | Challenge | What I changed | Outcome |
 |---|---|---|
-| Arabic retrieval quality | Added Arabic normalization before retrieval | Better Arabic matching |
+| Arabic retrieval quality | Added Arabic normalization before retrieval | Spelling variants match |
 | Weak follow-up handling | Sent history to backend and enriched retrieval queries | Better page/citation follow-ups |
 | Black-box answers | Added sources, page labels, and inspector metadata | More explainable answers |
 | Hardcoded model risk | Made LLM and embedding models configurable via env vars | Easier maintenance |
 | Deployment issues | Added CORS config, health checks, Docker, runtime port config | Cleaner production setup |
 | Vercel misconfiguration | Simplified root config and deployed frontend from `frontend` | Correct frontend deployment |
-| Cold start overhead | Kept embeddings lazy-loaded and used a lighter default model | Better free-tier deploy behavior |
+| Arabic questions about English text | Switched from an English-only embedding model to `multilingual-e5-small` | Both languages share one vector space |
+| Shared index | One FAISS index per session, with the oldest dropped at a limit | Visitors cannot read each other's PDFs |
 
 ## Tech stack
 
@@ -113,9 +109,10 @@ flowchart LR
 ## Project structure
 
 ```text
-RAG/
+ai-rag-chatbot/
 ├── backend/
 │   ├── main.py
+│   ├── tests/
 │   ├── requirements.txt
 │   ├── Dockerfile
 │   └── .env.example
@@ -127,7 +124,6 @@ RAG/
 │   └── .env.example
 ├── Dockerfile
 ├── render.yaml
-├── vercel.json
 └── README.md
 ```
 
@@ -150,10 +146,11 @@ Create `backend/.env` from `backend/.env.example`:
 
 ```bash
 GROQ_API_KEY=your_groq_api_key_here
-GROQ_MODEL=llama-3.3-70b-versatile
-EMBEDDING_MODEL_NAME=sentence-transformers/all-MiniLM-L6-v2
+GROQ_MODEL=openai/gpt-oss-120b
+EMBEDDING_MODEL_NAME=intfloat/multilingual-e5-small
 ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
 ALLOWED_ORIGIN_REGEX=https://.*\.vercel\.app
+MAX_UPLOAD_MB=20
 ```
 
 ### Frontend env
@@ -180,6 +177,15 @@ npm run dev
 - **Frontend**: `http://localhost:3000`
 - **Backend**: `http://localhost:8000`
 
+## Tests
+
+```bash
+pip install -r backend/requirements-dev.txt
+cd backend && pytest
+```
+
+The tests replace the embedding model and Groq with small fakes, so they need no downloads or API keys.
+
 ## Docker
 
 ```bash
@@ -195,7 +201,7 @@ docker compose up --build
 ## Limitations
 
 - FAISS index is **in memory only**
-- Only **one active PDF** is supported at a time
+- Only **one active PDF** per session, and 20 sessions by default (`MAX_SESSIONS`)
 - No authentication yet
 - No persistent vector storage yet
 
@@ -206,15 +212,3 @@ docker compose up --build
 - Authentication and user workspaces
 - Evaluation dashboard
 - Analytics / observability
-
-## Why this stands out
-
-This is not just an LLM wrapper. It demonstrates:
-
-- retrieval engineering
-- routing and prompt orchestration
-- multilingual UX handling
-- explainability through inspector metadata
-- deployment/debugging across frontend and backend
-
-That combination makes it a strong **AI engineer portfolio project**.

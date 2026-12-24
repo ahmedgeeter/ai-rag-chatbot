@@ -16,6 +16,7 @@ import {
   Zap,
 } from "lucide-react";
 import clsx from "clsx";
+import { getSessionId } from "@/lib/session";
 
 type UploadStatus = "idle" | "uploading" | "ready" | "error";
 
@@ -59,6 +60,7 @@ export default function Sidebar({ onIndexed, onReset }: Props) {
 
       const formData = new FormData();
       formData.append("file", file);
+      formData.append("session_id", getSessionId());
 
       try {
         const res = await fetch(`${API}/upload`, {
@@ -112,6 +114,10 @@ export default function Sidebar({ onIndexed, onReset }: Props) {
     disabled: status === "uploading",
     onDrop: (accepted) => {
       if (accepted.length > 0) uploadFile(accepted[0]);
+    },
+    onDropRejected: () => {
+      setErrorMsg("Please choose one PDF file.");
+      setStatus("error");
     },
   });
 

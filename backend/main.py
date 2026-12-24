@@ -1,43 +1,33 @@
+from collections import OrderedDict
 import json
 import logging
 import os
 from pathlib import Path
 import re
-import shutil
 import tempfile
+import threading
 import time
 from typing import Literal, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-try:
-    from langchain_core.prompts import (
-        ChatPromptTemplate,
-        HumanMessagePromptTemplate,
-        SystemMessagePromptTemplate,
-    )
-except ImportError:
-    from langchain.prompts import (
-        ChatPromptTemplate,
-        HumanMessagePromptTemplate,
-        SystemMessagePromptTemplate,
-    )
-
-try:
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
-except ImportError:
-    from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
+from langchain_core.prompts import (
+    ChatPromptTemplate,
+    HumanMessagePromptTemplate,
+    SystemMessagePromptTemplate,
+)
 from langchain_groq import ChatGroq
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent
-DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 DEFAULT_ALLOWED_ORIGINS = (
     "http://localhost:3000",
     "http://127.0.0.1:3000",
@@ -80,8 +70,32 @@ app.add_middleware(
 # Globals – loaded once at startup to avoid re-initialising on every request
 # ---------------------------------------------------------------------------
 
-vector_store: Optional[FAISS] = None
 embeddings: Optional[HuggingFaceEmbeddings] = None
+
+# One index per browser session, so nobody can query another person's PDF.
+# The oldest session is dropped once the limit is reached.
+MAX_SESSIONS = int(os.getenv("MAX_SESSIONS", "20"))
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
+ANSWER_FAILED = "The language model could not answer. Please try again."
+SESSION_ID_PATTERN = r"^[A-Za-z0-9-]{32,64}$"
+_stores: "OrderedDict[str, FAISS]" = OrderedDict()
+_stores_lock = threading.Lock()
+
+
+def save_store(session_id: str, store: FAISS) -> None:
+    with _stores_lock:
+        _stores[session_id] = store
+        _stores.move_to_end(session_id)
+        while len(_stores) > MAX_SESSIONS:
+            _stores.popitem(last=False)
+
+
+def get_store(session_id: str) -> Optional[FAISS]:
+    with _stores_lock:
+        store = _stores.get(session_id)
+        if store is not None:
+            _stores.move_to_end(session_id)
+        return store
 
 # ---------------------------------------------------------------------------
 # Schemas
@@ -89,8 +103,9 @@ embeddings: Optional[HuggingFaceEmbeddings] = None
 
 
 class ChatRequest(BaseModel):
-    message: str
-    history: list["ChatTurn"] = Field(default_factory=list)
+    message: str = Field(min_length=1, max_length=4000)
+    session_id: str = Field(pattern=SESSION_ID_PATTERN)
+    history: list["ChatTurn"] = Field(default_factory=list, max_length=20)
 
 
 class ChatTurn(BaseModel):
@@ -197,96 +212,6 @@ ARABIC_DIACRITICS_PATTERN = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6
 WHITESPACE_PATTERN = re.compile(r"\s+")
 QUERY_TERM_PATTERN = re.compile(r"[A-Za-z0-9./_-]+|[\u0600-\u06FF]+")
 
-FOLLOW_UP_REFERENCE_HINTS = (
-    "في اي صفحه",
-    "في اي صفحة",
-    "في أي صفحه",
-    "في أي صفحة",
-    "اذكر الصفحة",
-    "اذكر الصفحه",
-    "ارقام الصفح",
-    "ارقام الصفحات",
-    "أرقام الصفحات",
-    "استشهد",
-    "اقتبس",
-    "هات من الكتاب",
-    "من الكتاب",
-    "من المستند",
-    "from the book",
-    "from the document",
-    "from the pdf",
-    "which page",
-    "what page",
-    "cite",
-    "citation",
-    "quote",
-)
-
-DOCUMENT_REFERENCE_HINTS = FOLLOW_UP_REFERENCE_HINTS + (
-    "pdf",
-    "document",
-    "book",
-    "file",
-    "section",
-    "source",
-    "sources",
-    "page",
-    "pages",
-    "rfc",
-    "http/1.1",
-    "المستند",
-    "الوثيقة",
-    "الملف",
-    "الكتاب",
-    "صفحه",
-    "صفحة",
-    "قسم",
-    "مصدر",
-    "مصادر",
-)
-
-QUERY_STOPWORDS = {
-    "a",
-    "an",
-    "and",
-    "are",
-    "from",
-    "for",
-    "how",
-    "in",
-    "is",
-    "it",
-    "of",
-    "on",
-    "or",
-    "the",
-    "this",
-    "to",
-    "what",
-    "which",
-    "ما",
-    "ماذا",
-    "هو",
-    "هي",
-    "في",
-    "من",
-    "عن",
-    "على",
-    "الى",
-    "إلى",
-    "هذا",
-    "هذه",
-    "هات",
-    "اذكر",
-    "استشهد",
-    "اقتبس",
-    "صفحه",
-    "صفحة",
-    "الصفحه",
-    "الصفحة",
-}
-
-
 def normalize_text(text: str) -> str:
     normalized = ARABIC_DIACRITICS_PATTERN.sub("", text or "")
     normalized = normalized.replace("ـ", "")
@@ -302,6 +227,67 @@ def normalize_text(text: str) -> str:
     )
     normalized = WHITESPACE_PATTERN.sub(" ", normalized)
     return normalized.strip()
+
+
+def normalize_terms(*terms: str) -> tuple[str, ...]:
+    """Spell the terms the way normalize_text spells questions, so they can match."""
+    return tuple(dict.fromkeys(normalize_text(term).lower() for term in terms))
+
+
+FOLLOW_UP_REFERENCE_HINTS = normalize_terms(
+    "في أي صفحة",
+    "اذكر الصفحة",
+    "أرقام الصفحات",
+    "استشهد",
+    "اقتبس",
+    "من الكتاب",
+    "من المستند",
+    "from the book",
+    "from the document",
+    "from the pdf",
+    "which page",
+    "what page",
+    "cite",
+    "citation",
+    "quote",
+)
+
+DOCUMENT_REFERENCE_HINTS = FOLLOW_UP_REFERENCE_HINTS + normalize_terms(
+    "pdf",
+    "document",
+    "book",
+    "file",
+    "section",
+    "source",
+    "sources",
+    "page",
+    "pages",
+    "rfc",
+    "المستند",
+    "الوثيقة",
+    "الملف",
+    "الكتاب",
+    "صفحة",
+    "الصفحة",
+    "القسم",
+    "المصدر",
+    "المصادر",
+)
+
+QUERY_STOPWORDS = set(
+    normalize_terms(
+        *"a an and are from for how in is it of on or the this to what which".split(),
+        *"ما ماذا هو هي في من عن على إلى هذا هذه هات اذكر استشهد اقتبس صفحة الصفحة".split(),
+    )
+)
+
+
+def mentions_any(text: str, hints: tuple[str, ...]) -> bool:
+    """Match whole words, so "file" is not found inside "profile"."""
+    normalized = normalize_text(text).lower()
+    return any(
+        re.search(rf"(?<!\w){re.escape(hint)}(?!\w)", normalized) for hint in hints
+    )
 
 
 def format_history(history: list[ChatTurn], limit: int = 6) -> str:
@@ -346,8 +332,7 @@ def last_pdf_assistant_turn(history: list[ChatTurn]) -> Optional[ChatTurn]:
 
 
 def is_follow_up_reference_question(question: str, history: list[ChatTurn]) -> bool:
-    normalized_question = normalize_text(question).lower()
-    if any(hint in normalized_question for hint in FOLLOW_UP_REFERENCE_HINTS):
+    if mentions_any(question, FOLLOW_UP_REFERENCE_HINTS):
         return True
 
     if not history:
@@ -357,7 +342,7 @@ def is_follow_up_reference_question(question: str, history: list[ChatTurn]) -> b
     if recent_pdf_answer is None:
         return False
 
-    return len(normalized_question.split()) <= 6
+    return len(question.split()) <= 6
 
 
 def build_retrieval_query(question: str, history: list[ChatTurn]) -> str:
@@ -394,15 +379,14 @@ def has_retrieval_overlap(question: str, documents) -> bool:
 
 
 def explicitly_mentions_document(question: str) -> bool:
-    normalized_question = normalize_text(question).lower()
-    return any(hint in normalized_question for hint in DOCUMENT_REFERENCE_HINTS)
+    return mentions_any(question, DOCUMENT_REFERENCE_HINTS)
 
 
 def require_groq_api_key() -> str:
     groq_api_key = os.getenv("GROQ_API_KEY")
     if not groq_api_key:
         raise HTTPException(
-            status_code=500,
+            status_code=503,
             detail="GROQ_API_KEY is not set. Add it to the environment or .env file.",
         )
     return groq_api_key
@@ -439,6 +423,11 @@ def get_embeddings() -> HuggingFaceEmbeddings:
     return embeddings
 
 
+def add_embedding_prefix(kind: Literal["query", "passage"], text: str) -> str:
+    """E5 models are trained with a prefix that tells queries and passages apart."""
+    return f"{kind}: {text}" if "e5" in get_embedding_model_name().lower() else text
+
+
 def get_document_text(document) -> str:
     return document.metadata.get("original_content") or document.page_content
 
@@ -456,6 +445,7 @@ def build_sources(documents) -> list[dict[str, str | int]]:
 
 def build_inspector(
     *,
+    indexed_pdf: bool,
     history: list[ChatTurn],
     retrieval_query: str,
     candidate_documents,
@@ -479,7 +469,7 @@ def build_inspector(
     )
 
     return InspectorResponse(
-        indexed_pdf=vector_store is not None,
+        indexed_pdf=indexed_pdf,
         retrieval_query=retrieval_query,
         history_turns=len([turn for turn in history if turn.content.strip()]),
         candidate_chunks=len(candidate_documents),
@@ -492,9 +482,9 @@ def build_inspector(
 
 
 def route_question(
-    question: str, history: list[ChatTurn], candidate_documents
+    question: str, history: list[ChatTurn], candidate_documents, has_pdf: bool
 ) -> tuple[Literal["pdf", "general"], Optional[str], list[str]]:
-    if vector_store is None:
+    if not has_pdf:
         return "general", None, [
             "No indexed PDF was available, so the assistant answered from general knowledge."
         ]
@@ -530,18 +520,21 @@ def route_question(
     return route, decision, decision_basis
 
 
-def retrieve_documents(question: str):
-    if vector_store is None:
+def retrieve_documents(store: Optional[FAISS], question: str):
+    if store is None:
         return []
-    return vector_store.similarity_search(normalize_text(question), k=5)
+    return store.similarity_search(
+        add_embedding_prefix("query", normalize_text(question)), k=5
+    )
 
 
-def prepare_chat(question: str, history: list[ChatTurn]):
+def prepare_chat(question: str, history: list[ChatTurn], session_id: str):
+    store = get_store(session_id)
     history_text = format_history(history)
     retrieval_query = build_retrieval_query(question, history)
-    candidate_documents = retrieve_documents(retrieval_query)
+    candidate_documents = retrieve_documents(store, retrieval_query)
     route, router_decision, decision_basis = route_question(
-        question, history, candidate_documents
+        question, history, candidate_documents, has_pdf=store is not None
     )
     documents = candidate_documents if route == "pdf" else []
 
@@ -558,6 +551,7 @@ def prepare_chat(question: str, history: list[ChatTurn]):
         )
 
     inspector = build_inspector(
+        indexed_pdf=store is not None,
         history=history,
         retrieval_query=retrieval_query,
         candidate_documents=candidate_documents,
@@ -580,7 +574,7 @@ async def root():
         "status": "ok",
         "docs": "/docs",
         "health": "/health",
-        "indexed_pdf": vector_store is not None,
+        "indexed_documents": len(_stores),
         "groq_configured": is_groq_configured(),
         "embedding_model": get_embedding_model_name(),
         "groq_model": get_groq_model_name(),
@@ -591,7 +585,7 @@ async def root():
 async def health():
     return {
         "status": "ok",
-        "indexed_pdf": vector_store is not None,
+        "indexed_documents": len(_stores),
         "groq_configured": is_groq_configured(),
         "embedding_model": get_embedding_model_name(),
         "groq_model": get_groq_model_name(),
@@ -605,35 +599,49 @@ async def health_ready():
 
     return {
         "status": "ready",
-        "indexed_pdf": vector_store is not None,
+        "indexed_documents": len(_stores),
         "embedding_model": get_embedding_model_name(),
         "groq_model": get_groq_model_name(),
     }
 
 
 @app.post("/upload", response_model=UploadResponse)
-async def upload_pdf(file: UploadFile = File(...)):
+def upload_pdf(
+    file: UploadFile = File(...),
+    session_id: str = Form(pattern=SESSION_ID_PATTERN),
+):
     """
     Accept a PDF, split it into 800-character chunks with 100-character overlap,
-    embed each chunk with a multilingual MiniLM model, and store in a FAISS index.
+    embed each chunk, and store them in the FAISS index of this session.
     """
-    global vector_store
     started_at = time.perf_counter()
     filename = file.filename or "uploaded.pdf"
 
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported.")
 
+    content = file.file.read(MAX_UPLOAD_MB * 1024 * 1024 + 1)
+    if len(content) > MAX_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(
+            status_code=413, detail=f"The PDF is larger than {MAX_UPLOAD_MB} MB."
+        )
+
     logger.info("Starting PDF upload processing for %s", filename)
 
     # Persist the upload to a temp file so PyPDFLoader can read it from disk
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
-        shutil.copyfileobj(file.file, tmp)
+        tmp.write(content)
         tmp_path = tmp.name
 
     try:
-        loader = PyPDFLoader(tmp_path)
-        documents = loader.load()
+        try:
+            documents = PyPDFLoader(tmp_path).load()
+        except Exception as exc:
+            logger.warning("Could not read %s: %s", filename, exc)
+            raise HTTPException(
+                status_code=422,
+                detail="Could not read this PDF. It may be damaged or password protected.",
+            ) from exc
         logger.info("Loaded %s pages from %s", len(documents), filename)
 
         splitter = RecursiveCharacterTextSplitter(
@@ -651,12 +659,14 @@ async def upload_pdf(file: UploadFile = File(...)):
 
         for chunk in chunks:
             original_content = chunk.page_content
-            chunk.page_content = normalize_text(original_content) or original_content
+            chunk.page_content = add_embedding_prefix(
+                "passage", normalize_text(original_content) or original_content
+            )
             chunk.metadata["original_content"] = original_content
             chunk.metadata["source"] = filename
 
         logger.info("Building FAISS index for %s", filename)
-        vector_store = FAISS.from_documents(chunks, get_embeddings())
+        save_store(session_id, FAISS.from_documents(chunks, get_embeddings()))
         logger.info(
             "Finished indexing %s in %.2fs",
             filename,
@@ -673,15 +683,18 @@ async def upload_pdf(file: UploadFile = File(...)):
 
 
 @app.post("/chat", response_model=ChatResponse)
-async def chat(request: ChatRequest):
+def chat(request: ChatRequest):
     started_at = time.perf_counter()
     try:
         route, documents, messages, inspector = prepare_chat(
-            request.message, request.history
+            request.message, request.history, request.session_id
         )
         response = build_llm().invoke(messages)
+    except HTTPException:
+        raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.exception("Could not answer the question")
+        raise HTTPException(status_code=502, detail=ANSWER_FAILED) from exc
 
     return ChatResponse(
         answer=response.content,
@@ -693,17 +706,20 @@ async def chat(request: ChatRequest):
 
 
 @app.post("/chat/stream")
-async def chat_stream(request: ChatRequest):
+def chat_stream(request: ChatRequest):
     started_at = time.perf_counter()
 
     try:
         route, documents, messages, inspector = prepare_chat(
-            request.message, request.history
+            request.message, request.history, request.session_id
         )
         sources = build_sources(documents)
         llm = build_llm(streaming=True)
+    except HTTPException:
+        raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.exception("Could not answer the question")
+        raise HTTPException(status_code=502, detail=ANSWER_FAILED) from exc
 
     async def event_generator():
         try:
@@ -713,8 +729,9 @@ async def chat_stream(request: ChatRequest):
             yield f"data: {json.dumps({'type': 'sources', 'content': sources})}\n\n"
             yield f"data: {json.dumps({'type': 'metadata', 'content': {'response_time': round(time.perf_counter() - started_at, 2), 'route': route, 'inspector': inspector.model_dump()}})}\n\n"
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
-        except Exception as exc:
-            yield f"data: {json.dumps({'type': 'error', 'content': str(exc)})}\n\n"
+        except Exception:
+            logger.exception("The answer stream failed")
+            yield f"data: {json.dumps({'type': 'error', 'content': ANSWER_FAILED})}\n\n"
 
     return StreamingResponse(
         event_generator(),
