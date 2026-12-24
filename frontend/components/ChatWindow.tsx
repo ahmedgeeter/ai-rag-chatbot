@@ -241,7 +241,7 @@ export default function ChatWindow({ isIndexed }: Props) {
                 Ask in Arabic or English. The system routes each question, retrieves evidence when needed, and exposes the grounding details behind every answer.
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                <span className="text-[11px] text-slate-500">Built by Ahmed Gaiter</span>
+                <span className="text-[11px] text-slate-500">Built by Ahmed Ekramy</span>
                 <a
                   href="https://github.com/ahmedgeeter"
                   target="_blank"
