@@ -1,0 +1,29 @@
+name: Deploy backend
+
+on:
+  push:
+    branches: [main]
+    paths: ["backend/**", "Dockerfile", "scripts/deploy_space.py", ".github/workflows/deploy-space.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: deploy-space
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - if: env.HF_TOKEN == ''
+        run: echo "::notice::HF_TOKEN is not set, so the Space was not updated."
+      - if: env.HF_TOKEN != ''
+        uses: actions/checkout@v4
+      - if: env.HF_TOKEN != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - if: env.HF_TOKEN != ''
+        run: pip install huggingface_hub==2.8.0 && python scripts/deploy_space.py
